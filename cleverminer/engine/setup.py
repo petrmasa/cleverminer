@@ -18,7 +18,7 @@ from ..miners import get_miner, MINER_REGISTRY
 
 
 class _setup_mixin:
-    version_string = "2.0.0b4"
+    version_string = "2.0.0"
 
     _known_options = {'no_optimizations', 'disable_progressbar', 'max_rules', 'max_categories',
                       'no_automatic_data_conversions', 'keep_df', 'n_workers', 'allow_repeated_attributes',

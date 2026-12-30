@@ -1,8 +1,7 @@
 # Contributing
 
-CleverMiner is currently finishing a large internal restructuring
-(large refactoring of the mining engine and other changes). 
+CleverMiner has finished large restructuring. Version 2.0.0 is out
 
-Please continue on 2.0.0 version when contributing.
+If you want to contribute, you are welcome. Let's discuss with author(s).
 
 Bug reports are welcome via Issues in this repo.
