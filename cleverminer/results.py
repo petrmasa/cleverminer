@@ -370,7 +370,7 @@ class _results_mixin:
                 print(f"CALC HASH {datetime.now()}")
                 hash_data = self._get_fast_hash(dt)
                 print(f"CALC HASH ...done {datetime.now()}")
-                os.makedirs(self.cache_dir, exist_ok=True)
+                self._prepare_cache_dir()
                 fname2 = os.path.join(self.cache_dir, hash_data + '.clmdata')
                 with open(fname2, 'wb') as handle_data:
                     pickle.dump(dt, handle_data, protocol=pickle.HIGHEST_PROTOCOL)
@@ -432,12 +432,17 @@ class _results_mixin:
         if 'df' in tmp:
             self.df = tmp['df']
         if 'datafile' in tmp:
+            datafile = tmp['datafile']
+            # data next to the results come first: in a moved cache folder, the stored path is not in the checked folder
+            beside = os.path.join(os.path.dirname(filename), os.path.basename(datafile))
+            if not iswebreq and os.path.exists(beside):
+                datafile = beside
             try:
-                with open(tmp['datafile'], 'rb') as handle2:
+                with open(datafile, 'rb') as handle2:
                     tmp2 = pickle.load(handle2)
                 self.data = tmp2['data']
                 self.df = tmp2['df']
-                print(f"...data loaded from file {tmp['datafile']}.")
+                print(f"...data loaded from file {datafile}.")
             except:
                 raise ValueError(
                     f"Error loading saved file. Linked data file does not exists or it is in incorrect structure or path. If you are transferring saved file to another computer, please embed also data.")

@@ -7,6 +7,7 @@ import pickle
 import hashlib
 import tempfile
 import os
+import stat
 import multiprocessing
 import progressbar
 import pandas as pd
@@ -18,14 +19,11 @@ from ..miners import get_miner, MINER_REGISTRY
 
 
 class _setup_mixin:
-    version_string = "2.0.2"
+    version_string = "2.0.3"
 
     _known_options = {'no_optimizations', 'disable_progressbar', 'max_rules', 'max_categories',
                       'no_automatic_data_conversions', 'keep_df', 'n_workers', 'allow_repeated_attributes',
-                      'use_cache', 'cache_also_data', 'verbose', 'missing_values_handling'}
-
-    temppath = tempfile.gettempdir()
-    cache_dir = os.path.join(temppath,'clm_cache')
+                      'use_cache', 'cache_also_data', 'cache_dir', 'cache_private', 'verbose', 'missing_values_handling'}
 
     def __init__(self,**kwargs):
         """
@@ -60,6 +58,7 @@ class _setup_mixin:
         self._print_disclaimer()
         self.use_cache=False
         self.cache_also_data=True
+        self._set_cache_dir(kwargs.get('opts') or {})
         self.miner = None  # set by _calculate() during mine(), or by load()
         self.stats = {
             'total_cnt': 0,
@@ -141,11 +140,12 @@ class _setup_mixin:
         kwargs2 = copy.deepcopy(kwargs)
         if 'df' in kwargs2:
             kwargs2['df'] = kwargs2['df'].to_json()
+        for name in ('cache_dir', 'cache_private'):
+            (kwargs2.get('opts') or {}).pop(name, None)
         hash = self._get_hash(kwargs2)
         self.guid = hash
         if self.use_cache:
-            if not (os.path.isdir(self.cache_dir)):
-                os.mkdir(self.cache_dir)
+            self._prepare_cache_dir()
             self.cache_fname = os.path.join(self.cache_dir, hash + '.clm')
             if os.path.isfile(self.cache_fname):
                 print(f"Will use cached file {self.cache_fname}")
@@ -197,6 +197,48 @@ class _setup_mixin:
         if self.use_cache:
             self.save(self.cache_fname,savedata=self.cache_also_data,embeddata=False)
             print(f"CACHE: results cache saved into {self.cache_fname}")
+
+    def _set_cache_dir(self, opts):
+        """Cache folder and whether it has to be private: options, then environment variables, then a folder in TEMP."""
+        # On Windows, Temp folder is in user folder
+        posix = hasattr(os, 'getuid')
+        path = opts.get('cache_dir') or os.environ.get('CLEVERMINER_CACHE_DIR')
+        default = os.path.join(tempfile.gettempdir(), f'clm_cache_{os.getuid()}' if posix else 'clm_cache')
+        self.cache_dir = os.path.abspath(os.path.expanduser(path or default))
+        if 'cache_private' in opts:
+            self.cache_private = opts['cache_private']
+            if self.cache_private and not posix:
+                print("Note: option cache_private has no effect on Windows, access depends on the location of the cache folder only.")
+        elif opts.get('cache_dir'):
+            # a setting for a shared folder does not switch off the check of a folder chosen in the task
+            self.cache_private = True
+        else:
+            value = os.environ.get('CLEVERMINER_CACHE_PRIVATE') or '1'
+            if value not in ('0', '1'):
+                raise ValueError(f"Environment variable CLEVERMINER_CACHE_PRIVATE has invalid value '{value}'. Allowed values are 0 and 1.")
+            self.cache_private = value == '1'
+        if not self.cache_private and not path:
+            raise ValueError("The default cache folder is always private. To use a folder that is not private (cache_private is False or CLEVERMINER_CACHE_PRIVATE is 0), set it in option cache_dir or environment variable CLEVERMINER_CACHE_DIR.")
+
+    def _prepare_cache_dir(self):
+        """Creates the cache folder and checks that other users cannot read or replace files in it."""
+        path = self.cache_dir
+        if not self.cache_private:
+            if not os.path.isdir(path):
+                raise ValueError(f"Cache folder {path} does not exist. A folder that is not private (cache_private is False) must be created before it is used.")
+            return
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            pass
+        if not hasattr(os, 'getuid'):
+            return
+        # checked also when it was just created: another user could have been faster
+        info = os.lstat(path)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError(f"Cache folder {path} is not a folder that belongs to you. Set option cache_dir or environment variable TMPDIR to a private folder, or ask the administrator.")
+        if info.st_mode & 0o077:
+            raise ValueError(f"Cache folder {path} is accessible to other users (permissions {stat.S_IMODE(info.st_mode):04o}, expected 0700). Delete the folder and run the task again; others may have replaced files in it. To share the folder with other users, set option cache_private to False.")
 
     def _get_hash(self,x):
 
