@@ -61,9 +61,87 @@ class _results_mixin:
                 self.result["rules"] = rulelist
 
         for h in rulelist:
+            # by the printed id, so that hiding follows the rule when the list is sorted
+            if self.hidearray is not None and self.hidearray[h["rule_id"] - 1]:
+                continue
             ln = "{:6d}".format(h["rule_id"]) + self.miner.format_rule_list_row(h)
             print(ln)
         print("")
+
+    def hide_rules(self, hidearray=None):
+        """
+        Hides rules in the output of print_rulelist(). Hidden rules stay in the result and are available through
+        the other methods.
+        :param list hidearray: list of booleans, one per rule (True = hidden); None cancels any hiding
+        """
+        if hidearray is None:
+            self.reset_hiding()
+            return
+        if not(self._is_calculated()):
+            print("ERROR: Task has not been calculated.")
+            return
+        if len(hidearray) != self.get_rulecount():
+            print("ERROR: Provided list has invalid length. You should provide a list with length of the rulelist.")
+        elif not all(isinstance(x, bool) for x in hidearray):
+            print("ERROR: parameter need to be list of booleans with the length of the rulelist.")
+        else:
+            self.hidearray = list(hidearray)
+
+    def hide_rule(self, rule_id):
+        """
+        Hides a single rule in the output of print_rulelist().
+        :param int rule_id: rule to hide
+        """
+        self._set_hidden(rule_id, True)
+
+    def unhide_rule(self, rule_id):
+        """
+        Shows a previously hidden rule again.
+        :param int rule_id: rule to unhide
+        """
+        self._set_hidden(rule_id, False)
+
+    def _set_hidden(self, rule_id, hidden):
+        if not(self._is_calculated()):
+            print("ERROR: Task has not been calculated.")
+            return
+        if not 0 < rule_id <= self.get_rulecount():
+            print("WARNING: rule id is not in the defined range, procedure call will be ignored")
+            return
+        if self.hidearray is None:
+            self.hidearray = [False] * self.get_rulecount()
+        self.hidearray[rule_id - 1] = hidden
+
+    def reset_hiding(self):
+        """
+        Cancels any rule hiding.
+        """
+        self.hidearray = None
+
+    def is_hidden(self, rule_id):
+        """
+        Returns True if the rule is hidden.
+        :param int rule_id: identification of the rule (rule number)
+        :return: True if hidden, False if not, None if there is no such rule
+        :rtype: bool
+        """
+        if not(self._is_calculated()):
+            print("ERROR: Task has not been calculated.")
+            return
+        if not 0 < rule_id <= self.get_rulecount():
+            print("WARNING: rule id is not in the defined range, will return None")
+            return None
+        return self.hidearray is not None and self.hidearray[rule_id - 1]
+
+    def is_not_hidden(self, rule_id):
+        """
+        Returns True if the rule is not hidden.
+        :param int rule_id: identification of the rule (rule number)
+        :return: True if not hidden, False if hidden, None if there is no such rule
+        :rtype: bool
+        """
+        hidden = self.is_hidden(rule_id)
+        return None if hidden is None else not hidden
 
     def print_hypo(self, rule_id):
         """
@@ -129,15 +207,18 @@ class _results_mixin:
         else:
             print("No such rule.")
 
-    def get_rulecount(self):
+    def get_rulecount(self, not_hidden_only=False):
         """
         Gets number of rules.
+        :param bool not_hidden_only: count only the rules that are not hidden
         :return: number of rules in the resultset
         :rtype: int
         """
         if not(self._is_calculated()):
             print("ERROR: Task has not been calculated.")
             return
+        if not_hidden_only and self.hidearray is not None:
+            return self.hidearray.count(False)
         return len(self.result["rules"])
 
     def get_fourfold(self, rule_id, order=0):
@@ -333,6 +414,7 @@ class _results_mixin:
             print('Error: not a CleverMiner save file (3)')
             return None
         self.result = tmp['result']
+        self.hidearray = None
         self.stats = tmp['stats']
         self.options = tmp['options']
         # Output methods delegate to self.miner (get_fourfold, print_rule,
