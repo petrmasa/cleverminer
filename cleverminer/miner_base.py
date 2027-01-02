@@ -16,6 +16,7 @@ class guha_miner(abc.ABC):
     """
 
     quantifier_names = set()
+    handles_missing_values = False
 
     def __init__(self, engine):
         self.engine = engine
@@ -49,7 +50,7 @@ class guha_miner(abc.ABC):
         engine = self.engine
         c = engine.cedent
         c['cedent_type'] = 'cond'
-        c['filter_value'] = (1 << engine.data["rows_count"]) - 1
+        c['filter_value'] = engine._trail_minus1
         c['generated_string'] = '---'
         engine.task_actinfo['cedents_to_do'].append('cond')
         engine.task_actinfo['cedents'].append(c)

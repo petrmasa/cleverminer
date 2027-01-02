@@ -10,6 +10,19 @@ class _recursion_mixin:
             res = bin(n).count("1")
         return res
 
+    def _negate(self, mask):
+        # Negation of a literal or group. Without missing values handling, it is the complement of the mask.
+        # With missing values handling, the mask has certain_bits and possible_bits (see the example in
+        # _prep_data) and a row with a missing value must stay unknown in the negation as well:
+        #   NOT A(x) certainly holds where A(x) is not possible,
+        #   NOT A(x) is possible where A(x) does not certainly hold.
+        # So after the complement, certain_bits and possible_bits change places.
+        mask = self._trail_minus1 & ~mask
+        if self.data.get("has_possible_bits"):
+            n = self.data["rows_count"]
+            mask = (mask >> n) | ((mask & ((1 << n) - 1)) << n)
+        return mask
+
     def _verify_opt(self,task_actinfo,act_cedent,v_tot=None):
         self.stats['total_ver'] +=1
         if not self._can_optimize:
@@ -20,6 +33,8 @@ class _recursion_mixin:
                 ct = c['cedent_type']
                 if ct != 'frst' and ct != 'scnd':
                     v_tot &= c['filter_value']
+        if self.data.get("has_possible_bits"):
+            v_tot = self.miner.mask_for_pruning(v_tot)
         base = self._bitcount(v_tot)
         return self.miner.can_skip(base)
 
@@ -75,7 +90,7 @@ class _recursion_mixin:
                 s,d,tc,_ = self._print(act_cedent, _trace_cedent, _traces)
                 act_cedent['generated_string'] = s
                 act_cedent['rule'] = d
-                act_cedent['filter_value'] = (1 << self.data["rows_count"]) - 1
+                act_cedent['filter_value'] = self._trail_minus1
                 act_cedent['traces'] = []
                 act_cedent['trace_cedent'] = []
                 act_cedent['trace_cedent_asindata'] = []
@@ -245,7 +260,7 @@ class _recursion_mixin:
                     if 'attributes' in cdef:
                         ctrace = [ctrace]
                     if cdef.get('neg'):
-                        cmask = self._trail_minus1 & ~cmask
+                        cmask = self._negate(cmask)
                     m = (mask & cmask) if is_con else (mask | cmask)
                     chosen.append((idx, ctrace))
                     if len(chosen) >= minlen and all(f in chosen_idx or f == idx for f in forced):
@@ -300,7 +315,7 @@ class _recursion_mixin:
                     _to_verify = 0
                     if self.verbosity['debug']:
                         print("DEBUG: will not verify, low attribute length")
-                _lit = (self._trail_minus1 & ~_cond2) if _neg else _cond2
+                _lit = self._negate(_cond2) if _neg else _cond2
                 _condc2 = 0
                 if act_cedent['defi'].get('type')=='con':
                     _condc2 = _condc & _lit
@@ -386,7 +401,7 @@ class _recursion_mixin:
             act_cedent['num_cedent'] = len(act_cedent['defi'].get('attributes'))
             act_cedent['forced'] = [i for i, a in enumerate(act_cedent['defi'].get('attributes')) if a.get('force')]
             if (act_cedent['defi'].get('type') == 'con'):
-                _condc = (1 << self.data["rows_count"]) - 1
+                _condc = self._trail_minus1
             _minlen_c = act_cedent['defi'].get('minlen')
             _constraint = self._split_constraints.get(act_cedent['cedent_type'])
             if _constraint is not None:

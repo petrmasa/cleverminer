@@ -18,11 +18,11 @@ from ..miners import get_miner, MINER_REGISTRY
 
 
 class _setup_mixin:
-    version_string = "2.0.1"
+    version_string = "2.0.2"
 
     _known_options = {'no_optimizations', 'disable_progressbar', 'max_rules', 'max_categories',
                       'no_automatic_data_conversions', 'keep_df', 'n_workers', 'allow_repeated_attributes',
-                      'use_cache', 'cache_also_data', 'verbose'}
+                      'use_cache', 'cache_also_data', 'verbose', 'missing_values_handling'}
 
     temppath = tempfile.gettempdir()
     cache_dir = os.path.join(temppath,'clm_cache')
@@ -78,7 +78,8 @@ class _setup_mixin:
             'progressbar' : True,
             'keep_df' : False,
             'n_workers' : os.cpu_count(),
-            'allow_repeated_attributes' : False
+            'allow_repeated_attributes' : False,
+            'missing_values_handling' : 'none'
         }
         self.df=None
         self.kwargs = None
@@ -244,6 +245,13 @@ class _setup_mixin:
             self.options['n_workers'] = opts['n_workers']
         if "allow_repeated_attributes" in opts:
             self.options['allow_repeated_attributes'] = opts['allow_repeated_attributes']
+        if "missing_values_handling" in opts:
+            mode = opts['missing_values_handling']
+            if isinstance(mode, str):
+                mode = mode.lower()
+            if mode not in ('none', 'delete', 'secured', 'optimistic'):
+                raise ValueError(f"Option missing_values_handling has invalid value '{opts['missing_values_handling']}'. Allowed values are 'none', 'delete', 'secured' and 'optimistic'.")
+            self.options['missing_values_handling'] = mode
 
     def _init_data(self):
         #preprocessed data & initialized task
@@ -335,7 +343,6 @@ class _setup_mixin:
         print(f"Cleverminer version {self._get_ver()}.")
 
     def _automatic_data_conversions(self,df):
-        print("Automatically reordering numeric categories ...")
         for i in range(len(df.columns)):
             if self.verbosity['debug']:
                 print(f"#{i}: {df.columns[i]} : {df.dtypes[i]}.")
@@ -390,16 +397,55 @@ class _setup_mixin:
                     if self.verbosity['debug']:
                         print("...cannot extract numbers from all categories")
 
-        print("Automatically reordering numeric categories ...done")
+    def _known_values(self, df, col, is_missing):
+        # Categorical version of a column with missing values: categories and their order come from
+        # the known values only, missing cells belong to no category.
+        part = df.loc[~is_missing, [col]].copy()
+        if self.options['automatic_data_conversions']:
+            self._automatic_data_conversions(part)
+        if part[col].dtype.name != 'category':
+            part[col] = part[col].apply(str)
+        known = part[col].astype('category')
+        codes = np.full(len(df), -1)
+        codes[~is_missing] = known.cat.codes
+        return pd.Categorical.from_codes(codes, dtype=known.dtype)
 
     def _prep_data(self,df):
         print("Starting data preparation ...")
         self._init_data()
         self.stats['start_prep_time'] = time.time()
+        missing = {col: df[col].isna().to_numpy() for col in df.columns if df[col].isna().any()}
+        self.data["missing_as_unknown"] = self.options['missing_values_handling'] != 'none'
+        known_values = {}
+        if self.data["missing_as_unknown"]:
+            for col in list(missing):
+                if missing[col].all():
+                    print(f"WARNING: attribute {col} has no known value, will be ignored.")
+                    del df[col], missing[col]
+                else:
+                    known_values[col] = self._known_values(df, col, missing[col])
+        elif missing:
+            print(f"Warning: there are missing values in {', '.join(map(str, missing))}. In columns with text they are mined as a category of their own, in numeric and categorical columns they belong to no category. See option 'missing_values_handling'.")
         if self.options['automatic_data_conversions']:
+            print("Automatically reordering numeric categories ...")
             self._automatic_data_conversions(df)
+            print("Automatically reordering numeric categories ...done")
+        for col in known_values:
+            df[col] = known_values[col]
         self.data["rows_count"]=df.shape[0]
-        self._trail_minus1 = (1 << df.shape[0]) - 1
+        # Missing values handling: one bit per row cannot say that it is unknown whether a literal holds, so
+        # every mask has two bits per row. Example for the literal A(x):
+        #
+        #   row  A        certain_bits  possible_bits
+        #   1    x        1             1              holds
+        #   2    y        0             0              does not hold
+        #   3    missing  0             1              unknown
+        #
+        # Both are in one integer: certain_bits are the lower rows_count bits, possible_bits the upper ones.
+        # AND and OR work on both at once, negation is in _negate. Data without missing values (or with
+        # missing values not handled) have certain_bits only.
+        self.data["has_possible_bits"] = len(known_values) > 0
+        self._trail_minus1 = (1 << df.shape[0] * (2 if self.data["has_possible_bits"] else 1)) - 1
         for col in df.select_dtypes(exclude=['category']).columns:
             df[col] = df[col].apply(str)
         try:
@@ -455,6 +501,10 @@ class _setup_mixin:
             j = 0
             catname = []
             dmc = []
+            if self.data["has_possible_bits"]:
+                unknown = 0
+                if column in missing:
+                    unknown = int.from_bytes(np.packbits(missing[column], bitorder='little'), byteorder='little')
             if self.verbosity['debug']:
                 print('...starting categories ' + str(time.time()))
             for col2 in dfc:
@@ -467,6 +517,8 @@ class _setup_mixin:
                     print(colmat.ndim)
                 lst = np.packbits(colmat,bitorder='little')
                 binval=int.from_bytes(lst,byteorder='little')
+                if self.data["has_possible_bits"]:
+                    binval |= (binval | unknown) << self.data["rows_count"]
                 dmc.append(binval)
 
                 if self.verbosity['debug']:
@@ -646,6 +698,16 @@ class _setup_mixin:
                 if name.upper() not in known and name not in known:
                     print(f"Warning: quantifier '{name}' is not used by {proc} and is ignored.")
 
+    def _check_missing_values_handling(self):
+        mode = self.options['missing_values_handling']
+        if (mode != 'none') != self.data.get("missing_as_unknown", False):
+            print("Error: data were prepared for a different missing_values_handling. Set the option when the dataframe is passed; later only 'delete', 'secured' and 'optimistic' can be interchanged.")
+            return False
+        if mode != 'none' and not self.miner.handles_missing_values:
+            print(f"Error: missing_values_handling '{mode}' is not supported by {self.proc}.")
+            return False
+        return True
+
     def _calculate(self, **kwargs):
         self._warn_unknown_names(kwargs)
         if self.data["data_prepared"] == 0:
@@ -662,6 +724,8 @@ class _setup_mixin:
 
         self.miner = get_miner(self.proc, self)
         if self.miner is None:
+            return
+        if not self._check_missing_values_handling():
             return
         if not self.miner.initialize(kwargs):
             return
